@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOM</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #fff; }
+  #dom { width: min(480px, 100vw); font: bold 14px/1.3 ui-monospace, Consolas, monospace; color: #e8dcc0; background: #1c1512; user-select: none; -webkit-user-select: none; }
+  #dom .screen { position: relative; }
+  #dom canvas { display: block; width: 100%; image-rendering: pixelated; touch-action: manipulation; cursor: crosshair; }
+  #dom canvas:focus-visible { outline: 2px solid #ffb02e; }
+  #dom .over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; background: #140605cc; pointer-events: none; }
+  #dom .over[hidden] { display: none; }
+  #dom .over b { font-size: 64px; line-height: 1; color: #e2391b; text-shadow: 0 3px 0 #7a1408, 0 6px 0 #3a0803; }
+  #dom .over span { padding: 0 16px; }
+  #dom .msg { position: absolute; top: 6px; left: 8px; color: #ffd24a; text-shadow: 1px 1px 0 #000; pointer-events: none; }
+  #dom .hud { display: flex; justify-content: space-between; padding: 6px 10px; border-top: 3px solid #5a4636; }
+  #dom .guide { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; padding: 6px 10px 8px; font-size: 12px; font-weight: normal; }
+  #dom .guide b { color: #ffd24a; }
+  #dom .pad { display: none; gap: 4px; padding: 4px; }
+  #dom .pad button { flex: 1; height: 48px; font: inherit; color: inherit; background: #3a2c23; border: 0; touch-action: none; }
+  @media (pointer: coarse) { #dom .pad { display: flex; } #dom .guide { display: none; } }
+</style>
+</head>
+<body>
+<div id="dom">
+  <div class="screen">
+    <canvas width="160" height="100" tabindex="0" aria-label="DOM, a tiny first-person shooter. Up and down arrows move, left and right arrows turn, space shoots."></canvas>
+    <div class="msg" role="status"></div>
+    <div class="over"><b></b><span></span></div>
+  </div>
+  <div class="hud"><span class="hp"></span><span class="face"></span><span class="ammo"></span><span class="left"></span></div>
+  <div class="guide">
+    <span><b>&uarr; &darr;</b> or <b>W S</b> move</span>
+    <span><b>&larr; &rarr;</b> or <b>Q E</b> turn</span>
+    <span><b>A D</b> sidestep</span>
+    <span><b>Space</b> or <b>click</b> shoot</span>
+    <span><b>M</b> mute</span>
+  </div>
+  <div class="pad">
+    <button data-k="ArrowLeft" aria-label="Turn left">&larr;</button><button data-k="ArrowUp" aria-label="Forward">&uarr;</button><button data-k="ArrowDown" aria-label="Back">&darr;</button><button data-k="ArrowRight" aria-label="Turn right">&rarr;</button><button data-k="Space">CLICK</button>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector('#dom ' + s);
+const cv = $('canvas'), g = cv.getContext('2d'), W = 160, H = 100;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// 1-3 walls, E exit, P player, d <div>, b <blink>, h coffee, a ammo
+const MAP = [
+  '1111111111111111',
+  '1P....1....b...1',
+  '1.....1........1',
+  '1..a.....22.22.1',
+  '1.....1..2...2.1',
+  '1111.11..2.h.2.1',
+  '1.....1..2...2.1',
+  '1..d..1..22222.1',
+  '1.....1........1',
+  '1.h.......d....1',
+  '1.....1........1',
+  '333.3333333.3333',
+  '3....3.....a...3',
+  '3.b.....d....d.E',
+  '3a...3.........3',
+  '3333333333333333'];
+
+/* ---------- art ---------- */
+const PAL = { r:'#b5301c', d:'#5e160c', w:'#fff3d6', k:'#140605', u:'#3d6bd6', n:'#1c2f73', y:'#ffd24a', o:'#ff7a1c', s:'#e9b48a', t:'#a86c48', c:'#d8d8d8', g:'#7a7a7a', m:'#5b371f' };
+function sprite(rows, swap = {}) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(...rows.map(r => r.length)); c.height = rows.length;
+  const x = c.getContext('2d');
+  rows.forEach((r, j) => [...r].forEach((ch, i) => {
+    ch = swap[ch] || ch;
+    if (PAL[ch]) { x.fillStyle = PAL[ch]; x.fillRect(i, j, 1, 1); }
+  }));
+  return c;
+}
+const DEMON = [
+  '................','..ww........ww..','..rrw......wrr..','...rrrrrrrrrr...',
+  '..rrrrrrrrrrrr..','.rrwwrrrrrrwwrr.','.rrwkwrrrrwkwrr.','.rrrwwrrrrwwrrr.',
+  '.drrrrrrrrrrrrd.','.drkkkkkkkkkkrd.','.drkwkwkkwkwkrd.','.ddrkkkkkkkkrdd.',
+  '..ddrrrrrrrrdd..','...ddd....ddd...','...rr......rr...','..www......www..'];
+const DEAD = [...Array(12).fill(''), '.....rr..r......', '..rrrkwrrrrdr...', '.rrdrrrwwrrrrrd.', 'ddrrrdddrrrdddrr'];
+const ART = {
+  d: sprite(DEMON), b: sprite(DEMON, { r:'u', d:'n' }),
+  dDead: sprite(DEAD), bDead: sprite(DEAD, { r:'u', d:'n' }),
+  h: sprite([...Array(8).fill(''), '......c.c.......', '.....c.c........', '....mmmmmm......', '....wwwwwwww....', '....wwwwww.w....', '....wwwwwwww....', '....wwwwww......', '.....cccc.......']),
+  a: sprite([...Array(9).fill(''), '.....k..........', '.....kk.........', '.....kwk........', '.....kwwk.......', '.....kwwwk......', '.....kwkk.......', '.....kk.........']),
+  shot: sprite([...Array(6).fill(''), '......oo........', '.....oyyo.......', '.....oyyo.......', '......oo........']),
+  hand: sprite([
+    '......kk........','.....kssk.......','.....kssk.......','.....kssk.......','.....ksskkk.....',
+    '.....ksskttkkk..','.kk..kssksskttk.','kssk.ksskssksskk','ksstkksssssssssk','.ksstkssssssssstk',
+    '..kssssssssssstk','...ksssssssssstk','....ksssssssstk.','.....kssssssttk.','.....kwwwwwwwwk.','.....kwwwwwwwwk.'])
+};
+function texture(fn) {
+  const c = document.createElement('canvas'); c.width = c.height = 16;
+  const x = c.getContext('2d');
+  for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) { x.fillStyle = fn(i, j); x.fillRect(i, j, 1, 1); }
+  return c;
+}
+const grit = (i, j) => ((i * 7 + j * 13 + i * j * 5) % 11) / 11;
+const rgb = (r, gr, b, f) => `rgb(${r * f | 0},${gr * f | 0},${b * f | 0})`;
+const TAGMARK = ['................','...w....w..w....','..w....w....w...','.w.....w.....w..','..w...w.....w...','...w..w....w....'];
+const TEX = {
+  1: texture((i, j) => (j % 4 === 3 || (i + (j >> 2) % 2 * 4) % 8 === 7) ? '#2b1c16' : rgb(150, 84, 58, .75 + grit(i, j) * .4)),
+  2: texture((i, j) => j < 3 ? (i > 12 && j === 1 ? '#fff' : '#23479e') : (i === 0 || i === 15 || j === 15) ? '#555' : rgb(190, 186, 176, .85 + grit(i, j) * .2)),
+  3: texture((i, j) => (i % 8 === 0 || j % 8 === 0) ? '#1b2418' : rgb(92, 116, 74, .7 + grit(i, j) * .45)),
+  E: texture((i, j) => (TAGMARK[j - 5] || '')[i] === 'w' ? '#fff3d6' : (i < 1 || i > 14 || j < 1) ? '#ffd24a' : rgb(170, 34, 20, .85 + grit(i, j) * .2))
+};
+
+/* ---------- state ---------- */
+let mode = 'title', p, things, shots, keys = {}, zbuf = new Float32Array(W);
+let cool, flash, hurt, msgT, time = 0, sound = true, ac;
+
+const cell = (x, y) => (MAP[y | 0] || '')[x | 0] || '1';
+const solid = (x, y) => '123E'.includes(cell(x, y));
+const foes = () => things.filter(t => (t.k === 'd' || t.k === 'b') && t.hp > 0).length;
+
+function reset() {
+  things = []; shots = []; cool = flash = hurt = msgT = 0;
+  MAP.forEach((r, y) => [...r].forEach((k, x) => {
+    if (k === 'P') p = { x: x + .5, y: y + .5, a: .5, hp: 100, ammo: 24, bob: 0 };
+    else if ('dbha'.includes(k)) things.push({ k, x: x + .5, y: y + .5, hp: k === 'd' ? 3 : 2, cd: 1, pain: 0, awake: false });
+  }));
+}
+function say(t) { $('.msg').textContent = t; msgT = 2.5; }
+function show(title, text) { $('.over').hidden = !title; $('.over b').textContent = title || ''; $('.over span').textContent = text || ''; }
+function beep(from, to, len, type = 'square') {
+  if (!sound || !ac) return;
+  const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + len);
+  v.gain.setValueAtTime(.06, t); v.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(v).connect(ac.destination); o.start(); o.stop(t + len);
+}
+function start() {
+  if (mode === 'title' || mode === 'dead' || mode === 'won') { reset(); say('Remove every node.'); }
+  try { ac = ac || new AudioContext(); ac.resume(); } catch {}
+  mode = 'play'; show();
+}
+function end(m) {
+  mode = m; keys = {};
+  m === 'won' ? show('</DOM>', 'Document cleaned. Click to play again.') : show('404', 'Player not found. Click to retry.');
+  time = 0;
+}
+
+/* ---------- rules ---------- */
+function move(o, dx, dy, r = .22) {
+  const free = (x, y) => !solid(x - r, y - r) && !solid(x + r, y - r) && !solid(x - r, y + r) && !solid(x + r, y + r);
+  if (free(o.x + dx, o.y)) o.x += dx;
+  if (free(o.x, o.y + dy)) o.y += dy;
+}
+function sees(a, b) {
+  const d = Math.hypot(b.x - a.x, b.y - a.y), n = Math.ceil(d * 12);
+  for (let i = 1; i < n; i++) if (solid(a.x + (b.x - a.x) * i / n, a.y + (b.y - a.y) * i / n)) return false;
+  return true;
+}
+function damage(n) {
+  p.hp = Math.max(0, p.hp - n); hurt = .3; beep(160, 60, .2, 'sawtooth');
+  if (!p.hp) end('dead');
+}
+function fire() {
+  if (mode !== 'play' || cool > 0) return;
+  cool = .35;
+  if (!p.ammo) { say('Out of clicks! Find a cursor.'); beep(90, 80, .05); return; }
+  p.ammo--; flash = .09; beep(700, 90, .16);
+  let best, bd = 1e9;
+  for (const t of things) {
+    if (!(t.k === 'd' || t.k === 'b') || t.hp <= 0) continue;
+    const dx = t.x - p.x, dy = t.y - p.y;
+    const fwd = dx * Math.cos(p.a) + dy * Math.sin(p.a), side = Math.abs(-dx * Math.sin(p.a) + dy * Math.cos(p.a));
+    if (fwd > 0 && side < .42 && fwd < bd && sees(p, t)) { best = t; bd = fwd; }
+  }
+  if (best) {
+    best.hp--; best.pain = .2; best.awake = true;
+    if (best.hp <= 0) {
+      beep(300, 40, .35, 'sawtooth');
+      say(foes() ? (best.k === 'd' ? '<div> removed.' : '<blink> deprecated.') : 'All clean. Find the red </> door!');
+    }
+  }
+}
+function step(dt) {
+  time += dt; cool -= dt; flash -= dt; hurt -= dt;
+  if (msgT > 0 && (msgT -= dt) <= 0) $('.msg').textContent = '';
+  const on = (...k) => k.some(c => keys[c]) ? 1 : 0;
+  p.a += (on('ArrowRight', 'KeyE') - on('ArrowLeft', 'KeyQ')) * 2.6 * dt;
+  let f = on('ArrowUp', 'KeyW') - on('ArrowDown', 'KeyS'), s = on('KeyD') - on('KeyA');
+  if (f || s) {
+    const v = 2.9 * dt / Math.hypot(f, s), c = Math.cos(p.a), n = Math.sin(p.a);
+    move(p, (c * f - n * s) * v, (n * f + c * s) * v); p.bob += dt * 9;
+  }
+  if (on('Space')) fire();
+
+  const near = [[.5, 0], [-.5, 0], [0, .5], [0, -.5]].some(([x, y]) => cell(p.x + x, p.y + y) === 'E');
+  if (near) { if (!foes()) return end('won'); if (msgT <= 0) say(foes() + ' nodes still attached.'); }
+
+  for (const t of things) {
+    const d = Math.hypot(p.x - t.x, p.y - t.y);
+    if (t.k === 'h' && d < .6 && p.hp < 100) { p.hp = Math.min(100, p.hp + 35); t.k = ''; say('Coffee. +35 uptime.'); beep(400, 900, .15); }
+    else if (t.k === 'a' && d < .6) { p.ammo += 12; t.k = ''; say('+12 clicks.'); beep(500, 1000, .12); }
+    else if ((t.k === 'd' || t.k === 'b') && t.hp > 0) {
+      t.pain -= dt; t.cd -= dt;
+      const los = d < 9 && sees(t, p);
+      if (los) t.awake = true;
+      if (!t.awake || t.pain > 0) continue;
+      const v = (t.k === 'd' ? 1.35 : .7) * dt;
+      if (d > (t.k === 'd' ? .75 : 2.5)) move(t, (p.x - t.x) / d * v, (p.y - t.y) / d * v, .3);
+      if (t.k === 'd' && d < .95 && t.cd <= 0) { t.cd = .9; damage(12); if (mode !== 'play') return; }
+      if (t.k === 'b' && los && t.cd <= 0) { t.cd = 1.8; shots.push({ x: t.x, y: t.y, vx: (p.x - t.x) / d * 3.2, vy: (p.y - t.y) / d * 3.2 }); beep(200, 500, .15); }
+    }
+  }
+  things = things.filter(t => t.k);
+  for (const b of shots) {
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (solid(b.x, b.y)) b.gone = true;
+    else if (Math.hypot(b.x - p.x, b.y - p.y) < .35) { b.gone = true; damage(10); if (mode !== 'play') return; }
+  }
+  shots = shots.filter(b => !b.gone);
+}
+
+/* ---------- drawing ---------- */
+const sky = g.createLinearGradient(0, 0, 0, H);
+sky.addColorStop(0, '#3a211b'); sky.addColorStop(.5, '#0c0706'); sky.addColorStop(.5, '#0d0a08'); sky.addColorStop(1, '#4a3a2c');
+function draw() {
+  g.imageSmoothingEnabled = false;
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  const dx = Math.cos(p.a), dy = Math.sin(p.a), F = .7, px = -dy * F, py = dx * F, SC = W / 2 / F;
+  for (let i = 0; i < W; i++) {
+    const c = 2 * (i + .5) / W - 1, rx = dx + px * c, ry = dy + py * c;
+    let mx = p.x | 0, my = p.y | 0, side;
+    const ax = Math.abs(1 / rx), ay = Math.abs(1 / ry), sx = Math.sign(rx), sy = Math.sign(ry);
+    let tx = (rx < 0 ? p.x - mx : mx + 1 - p.x) * ax, ty = (ry < 0 ? p.y - my : my + 1 - p.y) * ay;
+    do { if (tx < ty) { tx += ax; mx += sx; side = 0; } else { ty += ay; my += sy; side = 1; } } while (!solid(mx, my));
+    const d = Math.max(.05, side ? ty - ay : tx - ax);
+    zbuf[i] = d;
+    let u = side ? p.x + d * rx : p.y + d * ry; u -= Math.floor(u);
+    if (side ? ry < 0 : rx > 0) {} else u = 1 - u;
+    const h = SC / d, y = H / 2 - h / 2;
+    g.drawImage(TEX[cell(mx, my)], Math.min(15, u * 16 | 0), 0, 1, 16, i, y, 1, h);
+    g.fillStyle = `rgba(12,7,6,${Math.min(.88, d / 11 + (side ? .18 : 0))})`;
+    g.fillRect(i, y - 1, 1, h + 2);
+  }
+  const list = things.map(t => ({ t, img: ART[t.hp > 0 || t.k === 'h' || t.k === 'a' ? t.k : t.k + 'Dead'] })).concat(shots.map(t => ({ t, img: ART.shot })));
+  for (const o of list) { const x = o.t.x - p.x, y = o.t.y - p.y; o.z = x * dx + y * dy; o.s = (-x * dy + y * dx); }
+  list.sort((a, b) => b.z - a.z);
+  for (const { t, img, z, s } of list) {
+    if (z < .2) continue;
+    const full = SC / z, h = full * .8, left = W / 2 + s / z * SC - h / 2;
+    const hop = t.awake && t.hp > 0 && !calm ? Math.abs(Math.sin(time * 7 + t.x)) * full * .04 : 0;
+    const top = H / 2 + full / 2 - h - hop;
+    // <blink> does what it says
+    g.globalAlpha = t.k === 'b' && t.hp > 0 && !calm && time % 1 > .75 ? .25 : 1;
+    if (t.pain > 0) g.filter = 'brightness(2)';
+    for (let i = Math.max(0, Math.ceil(left)); i < Math.min(W, left + h); i++)
+      if (z < zbuf[i]) g.drawImage(img, Math.min(15, (i - left) / h * 16 | 0), 0, 1, img.height, i, top, 1, h * img.height / 16);
+    g.filter = 'none'; g.globalAlpha = 1;
+  }
+  const bx = calm ? 0 : Math.sin(p.bob) * 3, by = calm ? 0 : Math.abs(Math.cos(p.bob)) * 2, kick = flash > 0 ? 5 : 0;
+  if (flash > 0) { g.fillStyle = '#ffd24a'; g.fillRect(W / 2 - 5, 50, 10, 10); g.fillStyle = '#fff3d6'; g.fillRect(W / 2 - 3, 47, 6, 16); }
+  g.drawImage(ART.hand, W / 2 - 18 + bx, 60 + by + kick, ART.hand.width * 2.6, 42);
+  g.fillStyle = '#fff3d6'; g.fillRect(W / 2, H / 2, 1, 1);
+  if (hurt > 0) { g.fillStyle = `rgba(200,20,10,${calm ? .15 : hurt})`; g.fillRect(0, 0, W, H); }
+
+  $('.hp').textContent = 'UPTIME ' + p.hp + '%';
+  $('.face').textContent = p.hp <= 0 ? 'x_x' : hurt > 0 ? '>_<' : p.hp > 60 ? 'o_o' : p.hp > 25 ? 'o_O' : ';_;';
+  $('.ammo').textContent = 'CLICKS ' + p.ammo;
+  $('.left').textContent = 'NODES ' + foes();
+}
+
+/* ---------- input: keys only count while the game has focus ---------- */
+const USED = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'];
+cv.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === 'KeyM') { sound = !sound; say('Sound ' + (sound ? 'on' : 'off')); }
+  if (mode !== 'play' && !e.repeat && (e.code === 'Space' || e.code === 'Enter')) { e.preventDefault(); return start(); }
+  if (USED.includes(e.code)) {
+    e.preventDefault(); keys[e.code] = true;
+    if (e.code === 'Space') fire(); // a quick tap can start and end between two frames
+  }
+});
+cv.addEventListener('keyup', e => { keys[e.code] = false; });
+cv.addEventListener('pointerdown', () => { cv.focus(); mode === 'play' ? fire() : start(); });
+cv.addEventListener('blur', () => { keys = {}; if (mode === 'play') { mode = 'paused'; show('PAUSED', 'Click to resume'); } });
+document.querySelectorAll('#dom .pad button').forEach(b => {
+  b.addEventListener('pointerdown', e => { e.preventDefault(); cv.focus(); if (mode !== 'play') return start(); keys[b.dataset.k] = true; if (b.dataset.k === 'Space') fire(); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, () => { keys[b.dataset.k] = false; });
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+let last = 0;
+function loop(t) {
+  const dt = Math.min(.05, (t - last) / 1000); last = t;
+  if (mode === 'play') { step(dt); draw(); }
+  requestAnimationFrame(loop);
+}
+reset(); draw();
+show('DOM', 'Click to start');
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

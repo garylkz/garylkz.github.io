@@ -11,3 +11,9 @@ Stuffs that I ~~copied~~ made:
 - [Hosting](hosting), in case I ever forget how
 - [Polyglot](polyglot), can I two times you?
 - [Quartz](quartz), I forgot why this exist
+
+# Bonus
+
+While you are at it:
+
+<iframe src="dom.html" title="DOM, a tiny Doom parody" width="100%" height="410" style="border: 0" loading="lazy"></iframe>
