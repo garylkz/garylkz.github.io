@@ -1,5 +1,3 @@
-# garylkz.github.io
-
 Hi, I am [Gary](garylkz)
 
 # Projects
